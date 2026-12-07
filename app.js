@@ -1,9 +1,9 @@
 import { readPages, writeDocument, PAGE_W, PAGE_H, PT } from './goodnotes.js';
-import { glyphsFromSheet, harmonize, layout, LINE } from './schrift.js';
+import { glyphsFromSheet, harmonize, layout, readParts, LINE } from './schrift.js';
 
 const $ = id => document.getElementById(id);
 const PEN = 2.598;                               // 0,5 mm
-let glyphs = null, seed = newSeed(), result = null, ready = null;
+let glyphs = null, parts = null, seed = newSeed(), result = null, ready = null;
 function newSeed() { return crypto.getRandomValues(new Uint32Array(1))[0]; }
 
 // --- Speicher auf dem Gerät ---
@@ -36,7 +36,7 @@ function draw(canvas, strokes, ruled, scale) {
 function render() {
   ready = null;
   const text = $('text').value, ruled = $('paper').value === 'ruled';
-  result = glyphs && text.trim() ? layout(text, glyphs, { seed, size: Number($('size').value) }) : null;
+  result = glyphs && text.trim() ? layout(text, glyphs, { seed, size: Number($('size').value), parts: $('look').value === 'real' ? parts : null }) : null;
   const pages = result?.pages ?? [[]], box = $('pages');
   while (box.children.length > pages.length) box.lastChild.remove();
   while (box.children.length < pages.length) box.append(document.createElement('canvas'));
@@ -54,9 +54,22 @@ function showSheet() {
   $('setup').hidden = !!glyphs;
   $('sheet').textContent = glyphs ? `${Object.keys(glyphs).length} Zeichen mit ${Object.values(glyphs).flat().length} Varianten, nur auf diesem Gerät gespeichert.` : 'Noch kein Bogen gewählt.';
 }
+function showParts(data) {
+  $('lookrow').hidden = !parts;
+  $('partsinfo').textContent = parts ? `${data.teile.length} Wortteile aus echten Notizen, nur auf diesem Gerät gespeichert.` : 'Mit echten Wortteilen aus Notizen wirkt die Schrift natürlicher. Dafür gibt es eine eigene Datei (Schriftteile.json).';
+}
+/** Nimmt den Bogen oder die Datei mit Schriftteilen entgegen */
 async function loadSheet(file) {
-  status('Handschriftbogen wird gelesen …');
+  status('Datei wird gelesen …');
   try {
+    if (new Uint8Array(await file.slice(0, 1).arrayBuffer())[0] === 123) {      // { am Anfang: Schriftteile
+      let data; try { data = JSON.parse(await file.text()); } catch { throw new Error('Diese Datei ist beschädigt.'); }
+      const p = readParts(data);
+      await store('readwrite', s => s.put(data, 'teile'));
+      parts = p; navigator.storage?.persist?.(); showParts(data); render();
+      if (glyphs) status('Schriftteile geladen.');
+      return;
+    }
     const g = glyphsFromSheet(await readPages(await file.arrayBuffer()));
     await store('readwrite', s => s.put(g, 'zeichen'));
     glyphs = harmonize(g); navigator.storage?.persist?.();
@@ -105,6 +118,8 @@ $('paper').addEventListener('change', () => { localStorage.setItem('paper', $('p
 $('variant').addEventListener('click', () => { seed = newSeed(); render(); });
 $('export').addEventListener('click', send);
 $('choose').addEventListener('click', () => $('file').click());
+$('addparts').addEventListener('click', () => $('file').click());
+$('look').addEventListener('change', () => { localStorage.setItem('look', $('look').value); render(); });
 $('replace').addEventListener('click', () => $('file').click());
 $('file').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadSheet(f); });
 $('paste').addEventListener('click', async () => {
@@ -119,6 +134,9 @@ $('text').value = localStorage.getItem('text') ?? '';
 $('size').value = localStorage.getItem('size') ?? '1';
 $('paper').value = localStorage.getItem('paper') ?? 'ruled';
 try { const g = await store('readonly', s => s.get('zeichen')); glyphs = g ? harmonize(g) : null; } catch { status('Der Speicher auf dem Gerät ist nicht verfügbar.', true); }
+$('look').value = localStorage.getItem('look') ?? 'real';
+let saved; try { saved = await store('readonly', s => s.get('teile')); parts = saved ? readParts(saved) : null; } catch { parts = null; }
+showParts(saved);
 showSheet();
 if (!fromAddress()) render();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

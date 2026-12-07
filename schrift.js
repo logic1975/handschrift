@@ -90,6 +90,25 @@ export function harmonize(glyphs) {
   return out;
 }
 
+/** Liest die Datei mit echten Wortteilen. -> Map: Buchstabenfolge -> [Fundstelle] */
+export function readParts(data) {
+  if (data?.format !== 'handschrift-teile-1') throw new Error('In dieser Datei sind keine Schriftteile.');
+  const index = new Map(), letter = c => /\p{L}/u.test(c);
+  for (const { a, e, u } of data.teile) {
+    const units = u.map(([t, q, st]) => ({ t, q, st: st.map(([x, y, ...q]) => ({ start: [x, y], quads: Array.from({ length: q.length / 4 }, (_, i) => q.slice(i * 4, i * 4 + 4)) })) }));
+    for (let i = 0; i < units.length; i++) {
+      let text = '';
+      for (let j = i, rough = 0; j < units.length; j++) {
+        text += units[j].t; rough += Math.max(0, units[j].q - 1.5);
+        if (!letter(text[0]) || !letter(text.at(-1))) continue;
+        if (!index.has(text)) index.set(text, []);
+        index.get(text).push({ units: units.slice(i, j + 1), rough, before: i ? units[i - 1].t.at(-1) : a ? '^' : '', after: j < units.length - 1 ? units[j + 1].t[0] : e ? '$' : '' });
+      }
+    }
+  }
+  return index;
+}
+
 // --- Zufall mit Startwert, damit Vorschau und Export gleich sind ---
 function rng(seed) {
   const u = () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
@@ -136,13 +155,13 @@ function touch(a, b) {
 }
 
 // Kennwerte, an echter Handschrift gemessen (Einheiten: 132 pro Zoll)
-export const STYLE = { scale: 1, gap: 3, gapSd: 2.2, overlap: .2, mark: 7, space: 36, spaceSd: 10, base: 1.3, jitter: .4, lean: -4, slant: 1.3, size: .02, join: .7 };
+export const STYLE = { scale: 1, gap: 3, gapSd: 2.2, overlap: .2, mark: 7, space: 34, spaceSd: 6, base: 1.3, jitter: .4, lean: -4, slant: 1.3, size: .02, join: .7 };
 export const LINE = 25 * PT;
 const isWord = c => /[\p{L}\d⁰¹²³⁴-⁹]/u.test(c);
 const isLow = c => /[a-zäöüß]/.test(c);
 
 /** -> { pages: [[Strich]], missing: [Zeichen] } */
-export function layout(text, glyphs, { seed = 1, size = 1, left = 15 * MM, right = 12 * MM, style: S = STYLE } = {}) {
+export function layout(text, glyphs, { seed = 1, size = 1, left = 15 * MM, right = 12 * MM, style: S = STYLE, parts = null } = {}) {
   const R = rng(seed), pages = [[]], missing = new Set(), recent = {};
   const base = wander(R, S.base, .93), slant = wander(R, S.slant, .96), grow = wander(R, S.size, .9);
   const lineH = LINE, first = 50 * PT, rowsPerPage = Math.floor((PAGE_H - 12 * MM - first) / lineH) + 1, max = PAGE_W - right;
@@ -154,6 +173,31 @@ export function layout(text, glyphs, { seed = 1, size = 1, left = 15 * MM, right
     while (used.length >= Math.min(vs.length, 4)) used.shift();
     return vs[i];
   }
+  const worn = new Map(); let clock = 0;                            // wann ein echtes Teil zuletzt benutzt wurde
+  /** Zerlegt ein Wort in möglichst wenige echte Teile. Was fehlt, kommt aus dem Bogen. -> [{ text, part? }] */
+  function plan(w) {
+    const cs = [...w].map(c => c === '’' ? "'" : c), n = cs.length, best = Array(n + 1).fill(null);
+    if (!parts) return cs.map((_, i) => ({ text: [...w][i] }));
+    best[0] = { cost: 0 };
+    for (let i = 0; i < n; i++) {
+      const go = (j, cost, part) => { if (!best[j] || best[i].cost + cost < best[j].cost) best[j] = { cost: best[i].cost + cost, from: i, part }; };
+      go(i + 1, /\p{L}/u.test(cs[i]) ? 1.5 : 1, null);
+      const before = i && /[\p{L}']/u.test(cs[i - 1]) ? cs[i - 1] : '^';
+      for (let j = i + 1; j <= n; j++) {
+        const found = parts.get(cs.slice(i, j).join('')), after = j < n && /[\p{L}']/u.test(cs[j]) ? cs[j] : '$';
+        if (!found) continue;
+        for (let k = Math.min(found.length, 24), at = Math.floor(R.u() * found.length); k--; at++) {
+          const p = found[at % found.length], age = clock - (worn.get(p.units[0]) ?? -1e9);
+          // rough: wie weit die Buchstaben von ihrer üblichen Form abweichen
+          // gleiche Nachbarn wie im Original passen am besten; eben Benutztes soll sich nicht wiederholen
+          go(j, 1 + (p.before === before ? 0 : .2) + (p.after === after ? 0 : .2) + (age < 60 ? .9 : age < 200 ? .3 : 0) + R.u() * .4 + p.rough * .45, p);
+        }
+      }
+    }
+    const out = [];
+    for (let j = n; j; j = best[j].from) out.unshift({ text: [...w].slice(best[j].from, j).join(''), part: best[j].part });
+    return out;
+  }
   /** Schreibt das Wort mehrfach und nimmt die sauberste Fassung */
   function word(w, x0 = 0, above = null) {
     let best = null;
@@ -164,41 +208,46 @@ export function layout(text, glyphs, { seed = 1, size = 1, left = 15 * MM, right
       if (!best || c.cost < best.cost) best = c;
       if (!best.cost) break;
     }
+    for (const u of best.used) worn.set(u, clock++);
     return best;
   }
   function write(w) {
-    const out = [], before = [], wordSize = 1 + R.n(0, .02), wordBase = R.n(0, S.base * .6);
+    const out = [], before = [], used = [], wordSize = 1 + R.n(0, .02), wordBase = R.n(0, S.base * .6);
     let prev = null, clash = 0;
-    for (const ch of w) {
-      const hit = lookup(glyphs, ch);
-      if (!hit) { missing.add(ch); continue; }
-      const k = S.scale * size * wordSize * (1 + grow()) * (hit.up ? .6 : 1), sh = Math.tan((S.lean + slant()) * Math.PI / 180), dy = (base() + wordBase + R.n(0, S.jitter)) * size + (hit.low ? 36 * k : hit.up ? -14 * size : 0);
+    for (const { text, part } of plan(w)) {
+      const hit = part ? {} : lookup(glyphs, text), ch = text[0], end = text.at(-1);
+      if (!hit) { missing.add(text); continue; }
+      // Echte Teile bringen ihre Neigung schon mit
+      const k = S.scale * size * wordSize * (1 + grow()) * (hit.up ? .6 : 1), sh = Math.tan(((part ? 0 : S.lean) + slant() * (part ? .5 : 1)) * Math.PI / 180), dy = (base() + wordBase + R.n(0, S.jitter)) * size + (hit.low ? 36 * k : hit.up ? -14 * size : 0);
       const p1 = R.u() * 6.283, p2 = R.u() * 6.283, amp = .25 * size;      // sanfte Verformung, damit keine Variante zweimal gleich aussieht
-      let st = pick(hit.sign).map(s => mapStroke(s, (a, b) => [
+      const units = part ? part.units.map(u => u.st) : [pick(hit.sign)];
+      if (part) used.push(...part.units);
+      let st = units.flat().map(s => mapStroke(s, (a, b) => [
         k * a * (hit.wide ?? 1) - sh * k * b + amp * Math.sin(b / 9 + p1), k * b + dy + amp * Math.sin(a / 9 + p2)]));
       st = move(st, -bbox(st)[0]);
+      const head = () => st.slice(0, units[0].length), tail = () => st.slice(-units.at(-1).length);
       const gap = R.n(S.gap, S.gapSd) * size;
       if (prev) {
         if (isWord(prev.ch) && isWord(ch)) {
           // Abstand zwischen der Tinte, nicht zwischen den Kästchen, aber nur begrenzt ineinanderschieben
-          const t = touch(prev.prof, profile(st)), wide = bbox(st)[2], num = /\d/.test(ch);
+          const t = touch(prev.prof, profile(st)), [l, , rt] = bbox(head()), wide = rt - l, num = /\d/.test(ch);
           const slim = Math.min(prev.right - prev.left, wide) < 7 * size;    // i, l: sonst verschwinden sie im Nachbarn
-          const limit = prev.right - Math.min(prev.right - prev.left, wide) * (num ? 0 : S.overlap);
-          st = move(st, t === null ? prev.right + gap : Math.max(t + Math.max(gap, (slim || num ? 4.5 : 3) * size), limit));
+          const limit = prev.right - Math.min(prev.right - prev.left, wide) * (num ? 0 : /[TFPVWY]/.test(prev.ch) ? .5 : S.overlap);
+          st = move(st, t === null ? prev.right + gap : Math.max(t + Math.max(gap, (parts && prev.ch === 'c' ? 6 : slim || num ? 4.5 : parts ? 3.8 : 3) * size), limit));
         } else {
           // Satzzeichen stehen frei und greifen nie in den Nachbarbuchstaben
           st = move(st, prev.right + Math.max(4, R.n(isWord(prev.ch) || isWord(ch) ? S.mark : S.mark * .7, 1.5)) * size);
         }
-        if (isLow(prev.ch) && prev.ch !== 'i' && isLow(ch) && R.u() < S.join) connect(prev.st, st, size);
+        if (isLow(prev.ch) && prev.ch !== 'i' && isLow(ch) && R.u() < S.join) connect(prev.st, head(), size);
       }
-      const b = bbox(st), ink = points(st);
+      const ink = points(st);
       // Eine Berührung ist natürlich, längeres Übereinanderschreiben nicht
       if (before.length) clash += Math.max(0, crowd(ink, before.slice(-2).flat(), 1.6 * size) - 2);
       before.push(ink);
       out.push(...st);
-      prev = { ch, st, left: b[0], right: b[2], prof: profile(st) };
+      prev = { ch: end, st: tail(), left: bbox(tail())[0], right: bbox(st)[2], prof: profile(st) };
     }
-    return { st: out, w: prev ? prev.right : 0, clash };
+    return { st: out, w: prev ? prev.right : 0, clash, used };
   }
 
   let above = [], line = [];                                        // Tinte der vorigen und der laufenden Zeile
