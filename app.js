@@ -1,5 +1,5 @@
 import { readPages, writeDocument, PAGE_W, PAGE_H, PT } from './goodnotes.js';
-import { glyphsFromSheet, layout, LINE } from './schrift.js';
+import { glyphsFromSheet, harmonize, layout, LINE } from './schrift.js';
 
 const $ = id => document.getElementById(id);
 const PEN = 2.598;                               // 0,5 mm
@@ -59,7 +59,7 @@ async function loadSheet(file) {
   try {
     const g = glyphsFromSheet(await readPages(await file.arrayBuffer()));
     await store('readwrite', s => s.put(g, 'zeichen'));
-    glyphs = g; navigator.storage?.persist?.();
+    glyphs = harmonize(g); navigator.storage?.persist?.();
     showSheet(); render();
   } catch (e) { status(e.message || 'Die Datei konnte nicht gelesen werden.', true); }
 }
@@ -118,7 +118,7 @@ $('address').textContent = location.origin + location.pathname.replace(/index\.h
 $('text').value = localStorage.getItem('text') ?? '';
 $('size').value = localStorage.getItem('size') ?? '1';
 $('paper').value = localStorage.getItem('paper') ?? 'ruled';
-try { glyphs = await store('readonly', s => s.get('zeichen')) ?? null; } catch { status('Der Speicher auf dem Gerät ist nicht verfügbar.', true); }
+try { const g = await store('readonly', s => s.get('zeichen')); glyphs = g ? harmonize(g) : null; } catch { status('Der Speicher auf dem Gerät ist nicht verfügbar.', true); }
 showSheet();
 if (!fromAddress()) render();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');

@@ -46,6 +46,45 @@ export function glyphsFromSheet(pages) {
   return glyphs;
 }
 
+const isDot = s => { const [a, b, c, d] = bbox([s]); return Math.max(c - a, d - b) < 5 && d < -14; };          // Punkte von i, j und Umlauten
+const median = v => { const a = [...v].sort((x, y) => x - y), n = a.length; return n % 2 ? a[(n - 1) / 2] : (a[n / 2 - 1] + a[n / 2]) / 2; };
+
+/** Schneidet winzige Häkchen ab, die beim Auf- und Absetzen des Stifts entstehen */
+function trim(s) {
+  const pts = q => [q[2], q[3]], all = [s.start, ...s.quads.map(pts)];
+  const len = all.slice(1).reduce((n, p, i) => n + Math.hypot(p[0] - all[i][0], p[1] - all[i][1]), 0);
+  if (len < 14) return s;
+  const hook = list => {                                            // Anzahl Stücke bis zu einem scharfen Knick kurz nach dem Anfang
+    let l = 0;
+    for (let i = 1; i < list.length - 1 && l < 3; i++) {
+      const [ax, ay] = list[i - 1], [bx, by] = list[i], [cx, cy] = list[i + 1], u = [bx - ax, by - ay], v = [cx - bx, cy - by];
+      l += Math.hypot(...u);
+      if (l < 3 && u[0] * v[0] + u[1] * v[1] < -.2 * Math.hypot(...u) * Math.hypot(...v)) return i;
+    }
+    return 0;
+  };
+  const a = hook(all), b = hook([...all].reverse());
+  return { start: all[a], quads: s.quads.slice(a, s.quads.length - b) };
+}
+
+/** Gleicht die Varianten eines Zeichens einander an: Ausreißer bei Größe und Höhe rücken zur Mitte, die Form bleibt. */
+export function harmonize(glyphs) {
+  const out = {};
+  for (const [ch, variants] of Object.entries(glyphs)) {
+    const vs = variants.map(v => v.map(trim));
+    if (!/[\p{L}\d]/u.test(ch)) { out[ch] = vs; continue; }
+    const body = vs.map(v => { const b = v.filter(s => !isDot(s)); return bbox(b.length ? b : v); });
+    const height = median(body.map(b => b[3] - b[1])), bottom = median(body.map(b => b[3]));
+    // Buchstaben ohne Unterlänge stehen auf der Linie, die übrigen behalten ihre mittlere Tiefe
+    const foot = /[fgjpqyßGJQβγμφ]/.test(ch) ? bottom : -.5;
+    out[ch] = vs.map((v, i) => {
+      const [, top, , low] = body[i], k = Math.min(1.5, Math.max(.65, (height / Math.max(low - top, 1)) ** .7)), y = low + (foot - low) * .8;
+      return v.map(s => mapStroke(s, isDot(s) ? (a, b) => [a * k, b + (y - low) * .5] : (a, b) => [a * k, (b - low) * k + y]));
+    });
+  }
+  return out;
+}
+
 // --- Zufall mit Startwert, damit Vorschau und Export gleich sind ---
 function rng(seed) {
   const u = () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
@@ -92,7 +131,7 @@ function touch(a, b) {
 }
 
 // Kennwerte, an echter Handschrift gemessen (Einheiten: 132 pro Zoll)
-export const STYLE = { scale: 1, gap: 3, gapSd: 2.2, overlap: .3, space: 36, spaceSd: 10, base: 1.5, jitter: .7, lean: -4, slant: 1.6, size: .035, join: .6 };
+export const STYLE = { scale: 1, gap: 3, gapSd: 2.2, overlap: .3, space: 36, spaceSd: 10, base: 1.3, jitter: .4, lean: -4, slant: 1.3, size: .02, join: .7 };
 export const LINE = 25 * PT;
 const isLow = c => /[a-zäöüß]/.test(c);
 
@@ -109,14 +148,26 @@ export function layout(text, glyphs, { seed = 1, size = 1, left = 15 * MM, right
     while (used.length >= Math.min(vs.length, 4)) used.shift();
     return vs[i];
   }
-  function word(w) {
-    const out = [], wordSize = 1 + R.n(0, .02), wordBase = R.n(0, S.base * .6);
-    let prev = null;
+  /** Schreibt das Wort mehrfach und nimmt die sauberste Fassung */
+  function word(w, x0 = 0, above = null) {
+    let best = null;
+    for (let i = 0; i < 6; i++) {
+      const c = write(w);
+      const near = above?.filter(p => p[0] > x0 - 5 && p[0] < x0 + c.w + 5);
+      c.cost = c.clash + (near?.length ? crowd(points(c.st, x0, 0), near, 2.5 * size) : 0);
+      if (!best || c.cost < best.cost) best = c;
+      if (!best.cost) break;
+    }
+    return best;
+  }
+  function write(w) {
+    const out = [], before = [], wordSize = 1 + R.n(0, .02), wordBase = R.n(0, S.base * .6);
+    let prev = null, clash = 0;
     for (const ch of w) {
       const hit = lookup(glyphs, ch);
       if (!hit) { missing.add(ch); continue; }
       const k = S.scale * size * wordSize * (1 + grow()) * (hit.up ? .6 : 1), sh = Math.tan((S.lean + slant()) * Math.PI / 180), dy = (base() + wordBase + R.n(0, S.jitter)) * size + (hit.low ? 30 * k : hit.up ? -14 * size : 0);
-      const p1 = R.u() * 6.283, p2 = R.u() * 6.283, amp = .35 * size;      // sanfte Verformung, damit keine Variante zweimal gleich aussieht
+      const p1 = R.u() * 6.283, p2 = R.u() * 6.283, amp = .25 * size;      // sanfte Verformung, damit keine Variante zweimal gleich aussieht
       let st = pick(hit.sign).map(s => mapStroke(s, (a, b) => [
         k * a * (hit.wide ?? 1) - sh * k * b + amp * Math.sin(b / 9 + p1), k * b + dy + amp * Math.sin(a / 9 + p2)]));
       st = move(st, -bbox(st)[0]);
@@ -125,32 +176,38 @@ export function layout(text, glyphs, { seed = 1, size = 1, left = 15 * MM, right
         // Abstand zwischen der Tinte, nicht zwischen den Kästchen, aber nur begrenzt ineinanderschieben
         const t = touch(prev.prof, profile(st)), wide = bbox(st)[2];
         const slim = Math.min(prev.right - prev.left, wide) < 7 * size;      // i, l, Punkt: sonst verschwinden sie im Nachbarn
-        const limit = prev.right - Math.min(prev.right - prev.left, wide) * S.overlap;
-        st = move(st, t === null ? prev.right + gap : Math.max(t + Math.max(gap, (slim ? 4.5 : 1) * size), limit));
+        const limit = prev.right - Math.min(prev.right - prev.left, wide) * (/\d/.test(ch) ? 0 : S.overlap);
+        st = move(st, t === null ? prev.right + gap : Math.max(t + Math.max(gap, (slim || /\d/.test(ch) ? 4.5 : 2.6) * size), limit));
         if (isLow(prev.ch) && isLow(ch) && R.u() < S.join) connect(prev.st, st, size);
       }
-      const b = bbox(st);
+      const b = bbox(st), ink = points(st);
+      // Eine Berührung ist natürlich, längeres Übereinanderschreiben nicht
+      if (before.length) clash += Math.max(0, crowd(ink, before.slice(-2).flat(), 1.6 * size) - 2);
+      before.push(ink);
       out.push(...st);
       prev = { ch, st, left: b[0], right: b[2], prof: profile(st) };
     }
-    return { st: out, w: prev ? prev.right : 0 };
+    return { st: out, w: prev ? prev.right : 0, clash };
   }
 
+  let above = [], line = [];                                        // Tinte der vorigen und der laufenden Zeile
   let row = 0, x = left, tilt = R.n(0, .0025), indent = 0;
   const newline = () => {
-    if (++row >= rowsPerPage) { row = 0; pages.push([]); }
+    above = line.map(([a, b]) => [a, b - lineH]); line = [];
+    if (++row >= rowsPerPage) { row = 0; pages.push([]); above = []; }
     indent = Math.abs(R.n(0, 1.2 * MM)); x = left + indent; tilt = R.n(0, .0025);
   };
   const place = st => {
     const y = first + row * lineH, x0 = x;
+    line.push(...points(st, x0, 0));
     for (const s of st) pages.at(-1).push(mapStroke(s, (a, b) => [a + x0, b + y + (a + x0 - left) * tilt]));
   };
   normalize(text).trimEnd().split('\n').forEach((para, i) => {
     if (i) newline();
     for (const token of para.split(' ')) {
       if (!token) continue;
-      let t = word(token);
-      if (x + t.w > max && x > left + indent) newline();
+      let t = word(token, x, above);
+      if (x + t.w > max && x > left + indent) { newline(); t = word(token, x, above); }
       if (x + t.w > max) {                                          // sehr lange Wörter (Links) in Stücke teilen
         const chars = [...token], n = Math.ceil(t.w * 1.1 / (max - left - 4 * MM)), step = Math.ceil(chars.length / n);
         for (let c = 0; c < chars.length; c += step) { if (c) newline(); t = word(chars.slice(c, c + step).join('')); if (c + step < chars.length) place(t.st); }
@@ -163,16 +220,39 @@ export function layout(text, glyphs, { seed = 1, size = 1, left = 15 * MM, right
   return { pages, missing: [...missing] };
 }
 
+/** Punkte entlang der Striche, etwa alle zwei Einheiten */
+function points(st, dx = 0, dy = 0) {
+  const out = [];
+  for (const s of st) {
+    let [x, y] = s.start, last = null;
+    const put = (a, b) => { if (!last || Math.hypot(a - last[0], b - last[1]) >= 2) { out.push([a + dx, b + dy]); last = [a, b]; } };
+    put(x, y);
+    for (const q of s.quads) {
+      for (const t of [.5, 1]) { const i = 1 - t; put(i * i * x + 2 * i * t * q[0] + t * t * q[2], i * i * y + 2 * i * t * q[1] + t * t * q[3]); }
+      [x, y] = [q[2], q[3]];
+    }
+  }
+  return out;
+}
+/** Wie viele Punkte von a liegen näher als d an b? */
+function crowd(a, b, d) {
+  let n = 0;
+  for (const [x, y] of a) if (b.some(([u, v]) => Math.abs(u - x) < d && Math.abs(v - y) < d)) n++;
+  return n;
+}
+
 /** Verlängert den Auslauf eines Buchstabens bis zum nächsten Anstrich. Jeder Buchstabe bleibt ein eigener Strich und damit einzeln radierbar. */
 function connect(a, b, size) {
-  let s = null;
-  for (const t of a) if (t.quads.length && (!s || t.quads.at(-1)[2] > s.quads.at(-1)[2])) s = t;
-  const n = b[0];
-  if (!s || !n.quads.length) return;
+  // Punkte von i, j und Umlauten dürfen nie verbunden werden, nur die Buchstaben selbst
+  const body = st => st.filter(s => s.quads.length && bbox([s])[3] - bbox([s])[1] > 5 * size);
+  const from = body(a), n = body(b)[0], right = bbox(a)[2], [x0, , x1] = bbox(b);
+  const s = from.find(t => right - t.quads.at(-1)[2] < 1.5 * size);          // nur ein Auslauf, der den Buchstaben rechts abschließt
+  if (!s || !n || n.start[0] - x0 > Math.max(2 * size, (x1 - x0) * .2)) return; // nächster Buchstabe muss links beginnen
   const q = s.quads.at(-1), [ex, ey] = [q[2], q[3]], [nx, ny] = n.start, dx = nx - ex, dy = ny - ey;
-  if (dx < .5 || dx > 9 * size || Math.abs(dy) > 9 * size) return;
+  if (ey < -7 * size) return;                                       // v, w, r, o enden oben: verbunden würde aus „vi“ ein „ui“
+  if (dx < .5 || dx > 9 * size || Math.abs(dy) > 8 * size) return;
   const tx = ex - q[0], ty = ey - q[1], l = Math.hypot(tx, ty) || 1;
-  if (tx / l < .2) return;                                          // Auslauf zeigt nicht nach rechts
+  if (tx / l < .3) return;                                          // Auslauf zeigt nicht nach rechts
   const h = Math.hypot(dx, dy) * .5;
   s.quads.push([ex + tx / l * h, ey + ty / l * h, nx, ny]);
 }
