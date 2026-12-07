@@ -67,6 +67,10 @@ function trim(s) {
   return { start: all[a], quads: s.quads.slice(a, s.quads.length - b) };
 }
 
+// Im Bogen steht jedes Zeichen einzeln und breit. Im Fließtext sind viele schmaler: Faktoren aus echten Wortbreiten
+const WIDTH = { a: .9, c: .72, e: .82, f: .75, g: .78, h: .82, k: .78, l: .8, n: 1.1, o: .9, r: .74, s: .84, t: .66, u: .9, w: 1.05, z: .8, ä: .9, ö: .9, ü: .95, F: .85, G: .85, K: .85 };
+const widthOf = ch => WIDTH[ch] ?? (/\d/.test(ch) ? .8 : 1);
+
 /** Gleicht die Varianten eines Zeichens einander an: Ausreißer bei Größe und Höhe rücken zur Mitte, die Form bleibt. */
 export function harmonize(glyphs) {
   const out = {};
@@ -79,7 +83,8 @@ export function harmonize(glyphs) {
     const foot = /[fgjpqyßGJQβγμφ]/.test(ch) ? bottom : -.5;
     out[ch] = vs.map((v, i) => {
       const [, top, , low] = body[i], k = Math.min(1.5, Math.max(.65, (height / Math.max(low - top, 1)) ** .7)), y = low + (foot - low) * .8;
-      return v.map(s => mapStroke(s, isDot(s) ? (a, b) => [a * k, b + (y - low) * .5] : (a, b) => [a * k, (b - low) * k + y]));
+      const kx = k * widthOf(ch), deep = ch === 'G' ? .6 : /[fgjpqy]/.test(ch) ? .9 : 1;   // Unterlängen nicht in die nächste Zeile
+      return v.map(s => mapStroke(s, isDot(s) ? (a, b) => [a * kx, b + (y - low) * .5] : (a, b) => { const v = (b - low) * k + y; return [a * kx, v > 0 ? v * deep : v]; }));
     });
   }
   return out;
@@ -131,8 +136,9 @@ function touch(a, b) {
 }
 
 // Kennwerte, an echter Handschrift gemessen (Einheiten: 132 pro Zoll)
-export const STYLE = { scale: 1, gap: 3, gapSd: 2.2, overlap: .3, space: 36, spaceSd: 10, base: 1.3, jitter: .4, lean: -4, slant: 1.3, size: .02, join: .7 };
+export const STYLE = { scale: 1, gap: 3, gapSd: 2.2, overlap: .2, mark: 7, space: 36, spaceSd: 10, base: 1.3, jitter: .4, lean: -4, slant: 1.3, size: .02, join: .7 };
 export const LINE = 25 * PT;
+const isWord = c => /[\p{L}\d⁰¹²³⁴-⁹]/u.test(c);
 const isLow = c => /[a-zäöüß]/.test(c);
 
 /** -> { pages: [[Strich]], missing: [Zeichen] } */
@@ -166,19 +172,24 @@ export function layout(text, glyphs, { seed = 1, size = 1, left = 15 * MM, right
     for (const ch of w) {
       const hit = lookup(glyphs, ch);
       if (!hit) { missing.add(ch); continue; }
-      const k = S.scale * size * wordSize * (1 + grow()) * (hit.up ? .6 : 1), sh = Math.tan((S.lean + slant()) * Math.PI / 180), dy = (base() + wordBase + R.n(0, S.jitter)) * size + (hit.low ? 30 * k : hit.up ? -14 * size : 0);
+      const k = S.scale * size * wordSize * (1 + grow()) * (hit.up ? .6 : 1), sh = Math.tan((S.lean + slant()) * Math.PI / 180), dy = (base() + wordBase + R.n(0, S.jitter)) * size + (hit.low ? 36 * k : hit.up ? -14 * size : 0);
       const p1 = R.u() * 6.283, p2 = R.u() * 6.283, amp = .25 * size;      // sanfte Verformung, damit keine Variante zweimal gleich aussieht
       let st = pick(hit.sign).map(s => mapStroke(s, (a, b) => [
         k * a * (hit.wide ?? 1) - sh * k * b + amp * Math.sin(b / 9 + p1), k * b + dy + amp * Math.sin(a / 9 + p2)]));
       st = move(st, -bbox(st)[0]);
       const gap = R.n(S.gap, S.gapSd) * size;
       if (prev) {
-        // Abstand zwischen der Tinte, nicht zwischen den Kästchen, aber nur begrenzt ineinanderschieben
-        const t = touch(prev.prof, profile(st)), wide = bbox(st)[2];
-        const slim = Math.min(prev.right - prev.left, wide) < 7 * size;      // i, l, Punkt: sonst verschwinden sie im Nachbarn
-        const limit = prev.right - Math.min(prev.right - prev.left, wide) * (/\d/.test(ch) ? 0 : S.overlap);
-        st = move(st, t === null ? prev.right + gap : Math.max(t + Math.max(gap, (slim || /\d/.test(ch) ? 4.5 : 2.6) * size), limit));
-        if (isLow(prev.ch) && isLow(ch) && R.u() < S.join) connect(prev.st, st, size);
+        if (isWord(prev.ch) && isWord(ch)) {
+          // Abstand zwischen der Tinte, nicht zwischen den Kästchen, aber nur begrenzt ineinanderschieben
+          const t = touch(prev.prof, profile(st)), wide = bbox(st)[2], num = /\d/.test(ch);
+          const slim = Math.min(prev.right - prev.left, wide) < 7 * size;    // i, l: sonst verschwinden sie im Nachbarn
+          const limit = prev.right - Math.min(prev.right - prev.left, wide) * (num ? 0 : S.overlap);
+          st = move(st, t === null ? prev.right + gap : Math.max(t + Math.max(gap, (slim || num ? 4.5 : 3) * size), limit));
+        } else {
+          // Satzzeichen stehen frei und greifen nie in den Nachbarbuchstaben
+          st = move(st, prev.right + Math.max(4, R.n(isWord(prev.ch) || isWord(ch) ? S.mark : S.mark * .7, 1.5)) * size);
+        }
+        if (isLow(prev.ch) && prev.ch !== 'i' && isLow(ch) && R.u() < S.join) connect(prev.st, st, size);
       }
       const b = bbox(st), ink = points(st);
       // Eine Berührung ist natürlich, längeres Übereinanderschreiben nicht

@@ -1,5 +1,5 @@
 // Hält die ganze App auf dem Gerät vor. Bei jeder Änderung an der App VERSION erhöhen.
-const VERSION = 'handschrift-2';
+const VERSION = 'handschrift-3';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'goodnotes.js', 'schrift.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(
   caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
