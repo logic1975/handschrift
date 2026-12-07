@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'none'; base-uri 'none'">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1c1c1e" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-title" content="Handschrift">
+<title>Handschrift</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-512.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <section class="side">
+    <h1>Handschrift</h1>
+    <div id="setup" class="card" hidden>
+      <h2>Einmal einrichten</h2>
+      <p>Wähle den ausgefüllten Handschriftbogen als GoodNotes-Datei. Er bleibt auf diesem Gerät und wird nirgendwo hochgeladen.</p>
+      <button id="choose" class="primary">Handschriftbogen wählen</button>
+    </div>
+    <label for="text">Text</label>
+    <textarea id="text" placeholder="Text hier eingeben oder einfügen" autocapitalize="sentences"></textarea>
+    <button id="paste">Aus Zwischenablage einfügen</button>
+    <div class="row">
+      <label for="size">Größe</label>
+      <input id="size" type="range" min="0.8" max="1.15" step="0.05" value="1">
+    </div>
+    <div class="row">
+      <label for="paper">Papier</label>
+      <select id="paper"><option value="ruled">Liniert</option><option value="blank">Leer</option></select>
+    </div>
+    <p id="status" role="status"></p>
+    <details>
+      <summary>Mit dem Apple Pencil starten</summary>
+      <ol>
+        <li>In der App „Kurzbefehle“ einen neuen Kurzbefehl anlegen, der die Zwischenablage abruft, sie als URL codiert und dann diese Adresse öffnet, mit dem codierten Text am Ende:<br><code id="address"></code></li>
+        <li>In Einstellungen unter „Apple Pencil“ beim Drücken (Squeeze) diesen Kurzbefehl auswählen.</li>
+      </ol>
+      <p>Öffnet sich dabei Safari statt der App vom Home-Bildschirm, muss der Handschriftbogen dort einmal zusätzlich gewählt werden.</p>
+    </details>
+    <details>
+      <summary>Handschriftbogen</summary>
+      <p id="sheet"></p>
+      <button id="replace">Anderen Bogen wählen</button>
+    </details>
+    <input id="file" type="file" hidden>
+  </section>
+  <section class="paper">
+    <div class="bar">
+      <button id="variant" disabled>Neue Variante</button>
+      <button id="export" class="primary" disabled>An GoodNotes senden</button>
+    </div>
+    <div id="pages" aria-label="Vorschau"></div>
+  </section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
