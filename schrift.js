@@ -177,8 +177,8 @@ function touch(a, b) {
 // Kennwerte, an echter Handschrift gemessen (Einheiten: 132 pro Zoll)
 export const STYLE = { scale: 1, gap: 3, gapSd: 2.2, overlap: .2, mark: 7, space: 34, spaceSd: 6, base: 1.3, jitter: .4, lean: -4, slant: 1.3, size: .02, join: .7 };
 // Mit echten Wortteilen: Schwankungen wie in sieben Seiten Notizen gemessen (540 Wortabstände, 170 Abstände an Komma und Punkt, 362 Wörter)
-export const NATURAL = { ...STYLE, space: 45, spaceSd: 12, least: 17, stop: 13.5, stopSd: 7, after: 23, afterSd: 8.5, word: .05, airy: 1.2, climb: .028, margin: 8,
-  scale: 1.04, lift: -1.9, mood: .17, lean: -6, incline: 2.4, wordSlant: 3, line: .035, lineSlant: 2.5, inkSd: 1.3,
+export const NATURAL = { ...STYLE, space: 48.5, spaceSd: 13, least: 17, stop: 13.5, stopSd: 7, after: 23, afterSd: 8.5, word: .05, airy: 1.2, climb: .028, margin: 8,
+  scale: 1.035, lift: -1.7, mood: .1, lineMood: .13, lean: -6, incline: 1.3, wordSlant: 3, line: .06, lineSlant: 2.5, inkSd: 1.3,
   // Abstand von Tinte zu Tinte nach diesem Buchstaben, Mittelwert aus 2765 Paaren
   ink: { e: 1.6, i: 4.8, a: 2.7, t: 2.9, n: 3.2, r: 2.4, h: 3, s: 2.3, o: 4.2, c: 2.4, d: 1.9, l: 2.5, u: 2.9, m: 2.5, b: 2.5, g: 1, p: 3.4, w: 4.8, f: 2.5, v: 1.9 } };
 export const LINE = 25 * PT;
@@ -191,8 +191,8 @@ export function layout(text, glyphs, { seed = 1, size = 1, left = 15 * MM, right
   const base = wander(R, S.base, .93), slant = wander(R, S.slant, .96), grow = wander(R, S.size, .9);
   const lineH = LINE, first = 50 * PT + (S.lift ?? 0) * size, rowsPerPage = Math.floor((PAGE_H - 12 * MM - first) / lineH) + 1, max = PAGE_W - right;
 
-  // Stimmung: Abstände gelten für den ganzen Text, Größe und Neigung wandern von Zeile zu Zeile
-  const airy = 1 + R.n(0, S.mood ?? 0); let lineSize = 1 + R.n(0, S.line ?? 0), lineSlant = R.n(S.incline ?? 0, S.lineSlant ?? 0);
+  // Stimmung: Abstände, Größe und Neigung wandern von Zeile zu Zeile
+  const mood = 1 + R.n(0, S.mood ?? 0), lineMood = () => Math.max(.6, mood + R.n(0, S.lineMood ?? 0)); let airy = lineMood(), lineSize = 1 + R.n(0, S.line ?? 0), lineSlant = R.n(S.incline ?? 0, S.lineSlant ?? 0);
   function pick(sign) {
     const vs = glyphs[sign], used = recent[sign] ??= [];
     const free = vs.map((_, i) => i).filter(i => !used.includes(i)), i = free[Math.floor(R.u() * free.length)];
@@ -265,7 +265,7 @@ export function layout(text, glyphs, { seed = 1, size = 1, left = 15 * MM, right
           const slim = Math.min(prev.right - prev.left, wide) < 7 * size;    // i, l: sonst verschwinden sie im Nachbarn
           const limit = prev.right - Math.min(prev.right - prev.left, wide) * (num ? 0 : /[TFPVWY]/.test(prev.ch) ? .5 : S.overlap);
           const inkAfter = S.ink?.[prev.ch] ?? (/\p{Lu}/u.test(prev.ch) ? 1.8 : 2.8);
-          if (S.ink && !num && t !== null) st = move(st, Math.max(t + Math.min(Math.max(2.2, inkAfter + 2.2), Math.max(slim ? 2.2 : -.6, R.n(inkAfter - .6 + loose, S.inkSd))) * size, prev.right - Math.min(prev.right - prev.left, wide) * (/[TFPVWY]/.test(prev.ch) ? .5 : .3)));
+          if (S.ink && !num && t !== null) st = move(st, Math.max(t + Math.min(Math.max(2.2, inkAfter + 2.2), Math.max(slim ? 2.2 : -.6, R.n(inkAfter - .25 + loose, S.inkSd))) * size, prev.right - Math.min(prev.right - prev.left, wide) * (/[TFPVWY]/.test(prev.ch) ? .5 : .3)));
           else st = move(st, t === null ? prev.right + gap : Math.max(t + Math.max(gap, (parts && prev.ch === 'c' ? 6 : slim || num ? 4.5 : parts ? 3.8 : 3) * size), limit));
         } else {
           // Satzzeichen stehen frei und greifen nie in den Nachbarbuchstaben
@@ -288,7 +288,7 @@ export function layout(text, glyphs, { seed = 1, size = 1, left = 15 * MM, right
   const newline = () => {
     above = line.map(([a, b]) => [a, b - lineH]); line = [];
     if (++row >= rowsPerPage) { row = 0; pages.push([]); above = []; }
-    indent = Math.abs(R.n(0, S.margin ?? 1.2 * MM)); lineSize = 1 + R.n(0, S.line ?? 0); lineSlant = R.n(S.incline ?? 0, S.lineSlant ?? 0); x = left + indent; tilt = R.n(0, .0025);
+    indent = Math.abs(R.n(0, S.margin ?? 1.2 * MM)); lineSize = 1 + R.n(0, S.line ?? 0); lineSlant = R.n(S.incline ?? 0, S.lineSlant ?? 0); x = left + indent; tilt = R.n(0, .0025); airy = lineMood();
   };
   const place = st => {
     const y = first + row * lineH, x0 = x;
